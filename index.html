@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fruit Slicer</title>
+    <!-- Load Tailwind for basic layout and structure -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Tone.js for sound effects -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.min.js"></script>
+    <style>
+        /* Custom styles for the arcade aesthetic */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1a1a2e; /* Dark purple background */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            color: #fff;
+        }
+
+        #game-container {
+            width: 100%;
+            max-width: 600px;
+            height: 100vh;
+            max-height: 900px;
+            position: relative;
+            background-color: #0d0d1a; /* Even darker canvas container */
+            box-shadow: 0 0 40px rgba(100, 50, 255, 0.5); /* Outer glow */
+            border-radius: 20px;
+            overflow: hidden;
+        }
+
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            touch-action: none; /* Important for preventing mobile scrolling */
+        }
+
+        #ui-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* Allows clicks/touches to pass to canvas when messageBox is hidden */
+        }
+
+        .score-text, .message-box h1 {
+            text-shadow: 2px 2px 4px #000, 0 0 10px #ff0077; /* Neon pink shadow */
+            font-weight: 900;
+        }
+
+        /* Pause Button Styling */
+        #pauseButton {
+            pointer-events: auto; /* Re-enable interaction */
+            background-color: rgba(255, 0, 119, 0.2); /* Semi-transparent neon pink */
+            color: #ff0077;
+            border: 2px solid #ff0077;
+            box-shadow: 0 0 10px #ff0077;
+        }
+
+        #pauseButton:hover {
+            background-color: rgba(255, 0, 119, 0.5);
+            transform: scale(1.05);
+        }
+
+        /* Message Box Styling */
+        .message-box {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            padding: 30px 40px;
+            background-color: rgba(0, 0, 0, 0.95); /* Slightly darker background when paused */
+            border: 5px solid #ff0077;
+            border-radius: 15px;
+            text-align: center;
+            pointer-events: auto; /* Re-enable pointer events for the box */
+            box-shadow: 0 0 30px #ff0077;
+            animation: pulse 1.5s infinite alternate;
+        }
+
+        .message-box h1 {
+            font-size: 3rem;
+            margin-bottom: 15px;
+            color: #ff0077;
+        }
+
+        .message-box p {
+            font-size: 1.2rem;
+            margin-bottom: 25px;
+        }
+
+        .action-button {
+            padding: 10px 25px;
+            background: linear-gradient(45deg, #6432ff, #ff0077);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 1.1rem;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s;
+            box-shadow: 0 5px 15px rgba(255, 0, 119, 0.4);
+        }
+
+        .action-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(255, 0, 119, 0.6);
+        }
+
+        @keyframes pulse {
+            from { opacity: 0.9; }
+            to { opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="ui-overlay">
+            <!-- Score Display -->
+            <div class="score-text absolute top-4 left-4 text-3xl font-extrabold" id="score">Score: 0</div>
+
+            <!-- New Pause Button (Visible during gameplay) -->
+            <button id="pauseButton" class="absolute top-4 right-4 z-10 p-2 rounded-full shadow-lg transition duration-200" style="display: none;">
+                <!-- SVG Pause Icon -->
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" class="w-6 h-6">
+                    <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+                </svg>
+            </button>
+
+            <!-- Game Messages/Start/Pause Screen -->
+            <div class="message-box hidden" id="messageBox">
+                <h1 id="messageTitle">FRUIT SLICER ARCADE</h1>
+                <p id="messageBody">Slice the fruit, avoid the bombs! Ready to begin?</p>
+                <div id="buttonContainer" class="flex justify-center space-x-4">
+                    <button class="action-button" id="mainActionButton">START GAME</button>
+                    <!-- Exit button is used when paused, but not on initial start/game over -->
+                    <button class="action-button bg-red-700 hover:bg-red-800 hidden" id="exitButton">EXIT</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Game Setup ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('score');
+        const messageBox = document.getElementById('messageBox');
+        const messageTitle = document.getElementById('messageTitle');
+        const messageBody = document.getElementById('messageBody');
+        const mainActionButton = document.getElementById('mainActionButton');
+        const exitButton = document.getElementById('exitButton');
+        const pauseButton = document.getElementById('pauseButton');
+
+        let width, height;
+        let score = 0;
+        let gameOver = true;
+        let isPaused = false; // New pause state
+        let fruits = [];
+        let sliceTrail = [];
+        let lastSliceTime = 0;
+        const FRUIT_RADIUS = 30;
+        const GRAVITY = 0.5;
+
+        // --- Tone.js Sound Setup ---
+
+        // 1. Create a gain node to control the slice volume
+        const sliceGain = new Tone.Gain(0.8).toDestination(); // Increased gain (0.8) for a noticeable sound
+
+        // Slicing sound: a simple noise burst, routed through the gain node
+        const sliceSynth = new Tone.NoiseSynth({
+            noise: { type: "pink" },
+            envelope: { attack: 0.001, decay: 0.1, sustain: 0, release: 0.05 }
+        }).connect(sliceGain);
+
+        // Bomb sound: a deep, quick pulse
+        const bombSynth = new Tone.MembraneSynth({
+            pitchDecay: 0.05,
+            octaves: 8,
+            envelope: { attack: 0.001, decay: 0.4, sustain: 0.001, release: 0.05, attackCurve: "exponential" }
+        }).toDestination();
+
+        /**
+         * Converts RGB values to a CSS color string.
+         * @param {number} r Red component (0-255).
+         * @param {number} g Green component (0-255).
+         * @param {number} b Blue component (0-255).
+         * @param {number} a Alpha component (0-1).
+         * @returns {string} The rgba color string.
+         */
+        const toRGBA = (r, g, b, a) => `rgba(${r}, ${g}, ${b}, ${a})`;
+
+        // Fruit Definitions (simple circles with color)
+        const fruitTypes = [
+            { name: 'apple', color: toRGBA(255, 0, 77, 1), points: 10 },    // Neon Pink
+            { name: 'orange', color: toRGBA(255, 165, 0, 1), points: 10 },  // Bright Orange
+            { name: 'kiwi', color: toRGBA(50, 205, 50, 1), points: 10 },    // Lime Green
+            { name: 'banana', color: toRGBA(255, 255, 0, 1), points: 10 },  // Yellow
+            { name: 'grape', color: toRGBA(150, 0, 255, 1), points: 15 },   // Neon Purple (Bonus Points)
+            { name: 'watermelon', color: toRGBA(0, 255, 255, 1), points: 15 }, // Neon Aqua (Bonus Points)
+            { name: 'bomb', color: toRGBA(50, 50, 50, 1), points: -999 }  // Dark Grey/Black Bomb
+        ];
+
+        // --- Core Game Functions ---
+
+        /** Updates canvas size based on container dimensions. */
+        function resizeCanvas() {
+            const container = document.getElementById('game-container');
+            width = container.clientWidth;
+            height = container.clientHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+
+        /** Represents a sliceable object in the game. */
+        class GameObject {
+            constructor(type) {
+                this.type = type;
+                this.color = type.color;
+                this.points = type.points;
+                this.radius = FRUIT_RADIUS;
+                this.x = width * (0.2 + Math.random() * 0.6); // Start x in middle 60%
+                this.y = height + this.radius; // Start off screen bottom
+                this.vx = (Math.random() - 0.5) * 4; // Horizontal velocity
+                this.vy = -(12 + Math.random() * 8); // Upward velocity (stronger launch)
+                this.rotation = 0;
+                this.rotationSpeed = (Math.random() - 0.5) * 0.1;
+                this.isSliced = false;
+                this.sliceTimer = 0;
+            }
+
+            update() {
+                if (this.isSliced) {
+                    this.sliceTimer++;
+                    this.vy += GRAVITY * 2; // Sliced pieces fall faster
+                    // Fade out sliced pieces
+                    const fade = 1 - (this.sliceTimer / 30);
+                    if (fade <= 0) return true; // Mark for removal
+
+                    // Re-render color with fading alpha
+                    this.color = this.color.replace(/, 1\)$/, `, ${fade})`);
+                } else {
+                    this.vy += GRAVITY;
+                }
+
+                this.x += this.vx;
+                this.y += this.vy;
+                this.rotation += this.rotationSpeed;
+
+                // Mark for removal if off-screen (and not sliced)
+                if (this.y > height + this.radius && !this.isSliced) {
+                    // Missed fruit (only applies to non-bombs)
+                    if (this.type.name !== 'bomb') {
+                        // In a real game, this might reduce health/lives
+                    }
+                    return true;
+                }
+                return this.isSliced && this.sliceTimer > 30;
+            }
+
+            draw() {
+                if (this.isSliced && this.sliceTimer > 30) return;
+
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.rotation);
+
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.shadowColor = this.type.name === 'bomb' ? 'red' : 'white';
+                ctx.shadowBlur = this.type.name === 'bomb' ? 15 : 10;
+                ctx.fill();
+
+                // Draw a simple, stylized center marker for fruit and bomb icon
+                ctx.fillStyle = this.type.name === 'bomb' ? 'red' : '#333';
+                if (this.type.name === 'bomb') {
+                    // Simple fuse shape for the bomb
+                    ctx.fillRect(-5, -30, 10, -10);
+                } else {
+                    // Simple highlight/seed spot for fruit
+                    ctx.beginPath();
+                    ctx.arc(this.radius / 3, -this.radius / 3, this.radius / 5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                ctx.restore();
+            }
+        }
+
+        /** Spawns a new fruit or bomb object. */
+        function spawnObject() {
+            if (gameOver || isPaused) return;
+
+            const nonBombCount = fruitTypes.length - 1;
+            const bombIndex = fruitTypes.length - 1;
+
+            // 1 in 8 chance to spawn a bomb
+            const isBomb = Math.random() < 0.125;
+            const type = isBomb
+                ? fruitTypes[bombIndex]
+                : fruitTypes[Math.floor(Math.random() * nonBombCount)]; // Selects a fruit (indices 0 to nonBombCount-1)
+
+            // Spawn 1 to 3 objects at once
+            const count = 1 + Math.floor(Math.random() * 3);
+            for (let i = 0; i < count; i++) {
+                 const newObject = new GameObject(type);
+                 // Stagger initial velocity for spread
+                 newObject.vx += (i - (count - 1) / 2) * 2;
+                 fruits.push(newObject);
+            }
+        }
+
+        let spawnInterval;
+
+        /** Transitions from Paused or Start/End to Active Gameplay. */
+        async function startGame() { 
+            // Ensures audio context is running
+            if (Tone.context.state !== 'running') {
+                try {
+                    await Tone.start(); 
+                } catch (e) {
+                    console.error("Failed to start Tone.js audio context:", e);
+                    return;
+                }
+            }
+
+            // Reset state if coming from Game Over/Initial Start
+            if (gameOver) {
+                score = 0;
+                scoreDisplay.textContent = `Score: 0`;
+                fruits = [];
+                gameOver = false;
+            }
+
+            // Set running state
+            isPaused = false;
+            messageBox.classList.add('hidden');
+            pauseButton.style.display = 'block';
+            
+            // Resume spawning
+            clearInterval(spawnInterval); // Ensure only one interval runs
+            spawnInterval = setInterval(spawnObject, 1500);
+
+            // Start the game loop only if not already running (via resumeGame)
+            if (!requestAnimationFrameId) {
+                requestAnimationFrame(gameLoop);
+            }
+        }
+
+        /** Pauses the game loop and spawning. */
+        function pauseGame() {
+            if (gameOver || isPaused) return;
+
+            isPaused = true;
+            clearInterval(spawnInterval);
+            pauseButton.style.display = 'none';
+
+            messageTitle.textContent = "PAUSED";
+            messageBody.innerHTML = `Current Score: <span style="color:#6432ff">${score}</span>. Slice when ready!`;
+            mainActionButton.textContent = "RESUME";
+            exitButton.textContent = "EXIT TO START";
+
+            // Hide the exit button on initial start, show when paused
+            exitButton.classList.remove('hidden');
+            messageBox.classList.remove('hidden');
+
+            // Draw one final frame with the message box over it
+            draw(); 
+        }
+
+        /** Ends the current game and goes back to the initial start screen state. */
+        function endGame() {
+            gameOver = true;
+            isPaused = false;
+            clearInterval(spawnInterval);
+            pauseButton.style.display = 'none';
+
+            messageTitle.textContent = "GAME OVER!";
+            messageBody.innerHTML = `Final Score: <span style="color:#ff0077">${score}</span>. That was electrifying!`;
+            mainActionButton.textContent = "PLAY AGAIN";
+            exitButton.classList.add('hidden'); // Hide exit button on game over
+            messageBox.classList.remove('hidden');
+        }
+
+        /**
+         * Checks if a point (x, y) intersects with the slice trail.
+         * @param {number} x Object x coordinate.
+         * @param {number} y Object y coordinate.
+         * @param {number} r Object radius.
+         * @returns {boolean} True if sliced.
+         */
+        function checkSliceCollision(x, y, r) {
+            const minDistanceSq = r * r;
+
+            for (let i = 0; i < sliceTrail.length; i++) {
+                const trailX = sliceTrail[i].x;
+                const trailY = sliceTrail[i].y;
+
+                // Squared distance check for performance
+                const distSq = (x - trailX) ** 2 + (y - trailY) ** 2;
+
+                if (distSq < minDistanceSq) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Handles slicing logic and score updates. */
+        function processSlices() {
+            if (sliceTrail.length === 0) return;
+
+            // Pre-check the audio state
+            const isAudioReady = Tone.context.state === 'running';
+
+            for (let i = fruits.length - 1; i >= 0; i--) {
+                const fruit = fruits[i];
+
+                if (!fruit.isSliced && checkSliceCollision(fruit.x, fruit.y, fruit.radius)) {
+                    fruit.isSliced = true;
+
+                    if (fruit.type.name === 'bomb') {
+                        // BOOM!
+                        if (isAudioReady) {
+                            try {
+                                bombSynth.triggerAttackRelease("C1", "0.5");
+                            } catch (e) {
+                                console.error("Error triggering bomb sound (safely handled):", e);
+                            }
+                        }
+                        endGame();
+                        return;
+                    } else {
+                        // Score!
+                        if (isAudioReady) {
+                            try {
+                                // Trigger the enhanced slice sound
+                                sliceSynth.triggerAttackRelease("8n"); 
+                            } catch (e) {
+                                console.error("Error triggering slice sound (safely handled):", e);
+                            }
+                        }
+                        score += fruit.points;
+                        scoreDisplay.textContent = `Score: ${score}`;
+
+                        // Turn the single fruit into two pieces (for visual effect)
+                        fruit.radius /= 2;
+                        fruit.vx *= 0.5;
+                        fruit.vy *= 0.5;
+
+                        const piece2 = new GameObject(fruit.type);
+                        piece2.x = fruit.x + 5;
+                        piece2.y = fruit.y;
+                        piece2.radius = fruit.radius;
+                        piece2.vx = -fruit.vx; // Opposite horizontal velocity
+                        piece2.vy = fruit.vy;
+                        piece2.isSliced = true;
+                        fruits.push(piece2);
+
+                        // Keep the original fruit as the first piece
+                        fruits[i] = fruit;
+                    }
+                }
+            }
+
+            // Keep the slice trail short and fade it out
+            while (sliceTrail.length > 10) {
+                sliceTrail.shift();
+            }
+        }
+
+        /** Main game drawing function. */
+        function draw() {
+            // Clear the canvas with a dark background to make the glow pop
+            ctx.fillStyle = '#0d0d1a';
+            ctx.fillRect(0, 0, width, height);
+
+            // Draw all fruits/bombs
+            for (const fruit of fruits) {
+                fruit.draw();
+            }
+
+            // Draw the slice trail
+            if (sliceTrail.length > 1) {
+                ctx.beginPath();
+                ctx.moveTo(sliceTrail[0].x, sliceTrail[0].y);
+                for (let i = 1; i < sliceTrail.length; i++) {
+                    const point = sliceTrail[i];
+                    // Create a fading white/neon line
+                    const alpha = i / sliceTrail.length;
+                    ctx.strokeStyle = toRGBA(255, 255, 255, alpha);
+                    ctx.lineWidth = 6;
+                    ctx.shadowColor = '#fff';
+                    ctx.shadowBlur = 10;
+                    ctx.lineTo(point.x, point.y);
+                }
+                ctx.stroke();
+
+                // Clear shadow for next draw cycle
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        let requestAnimationFrameId = null;
+
+        /** Main game update loop. */
+        function gameLoop() {
+            if (gameOver || isPaused) {
+                requestAnimationFrameId = null;
+                return;
+            }
+
+            // Update fruit positions and remove stale ones
+            fruits = fruits.filter(fruit => !fruit.update());
+
+            // Check for slices
+            processSlices();
+
+            // Draw everything
+            draw();
+
+            // Request next frame
+            requestAnimationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        // --- Event Listeners ---
+
+        function getMousePos(event) {
+            const rect = canvas.getBoundingClientRect();
+            // Handle both mouse and touch events
+            const clientX = event.clientX || (event.touches ? event.touches[0].clientX : event.clientX);
+            const clientY = event.clientY || (event.touches ? event.touches[0].clientY : event.clientY);
+            
+            return {
+                x: clientX - rect.left,
+                y: clientY - rect.top
+            };
+        }
+
+        function handleMove(event) {
+            if (gameOver || isPaused) return;
+            const pos = getMousePos(event);
+            const currentTime = performance.now();
+
+            // Add the current position to the trail buffer
+            sliceTrail.push(pos);
+            lastSliceTime = currentTime;
+        }
+
+        function handleEnd() {
+            // On mouse/touch up, stop accumulating the trail
+            sliceTrail = [];
+        }
+
+        // Initialize and setup event listeners
+        window.addEventListener('load', () => {
+            resizeCanvas();
+            window.addEventListener('resize', resizeCanvas);
+
+            // Handle main action button logic (Start, Resume, Play Again)
+            mainActionButton.addEventListener('click', () => {
+                if (mainActionButton.textContent === "START GAME" || mainActionButton.textContent === "PLAY AGAIN") {
+                    startGame();
+                } else if (mainActionButton.textContent === "RESUME") {
+                    startGame(); // startGame handles the resume logic now
+                }
+            });
+
+            // Handle Exit button (only visible when paused)
+            exitButton.addEventListener('click', () => {
+                // To exit means to clear the game state and go to the initial start screen
+                endGame();
+                // Override Game Over screen to show Initial Start message
+                messageTitle.textContent = "FRUIT SLICER ARCADE";
+                messageBody.innerHTML = "Slice the fruit, avoid the bombs! Ready to begin?";
+                mainActionButton.textContent = "START GAME";
+                exitButton.classList.add('hidden');
+            });
+            
+            // Handle the new Pause button
+            pauseButton.addEventListener('click', pauseGame);
+
+
+            // Mouse Events
+            canvas.addEventListener('mousemove', (e) => {
+                if (e.buttons === 1) handleMove(e);
+            });
+            canvas.addEventListener('mouseup', handleEnd);
+            canvas.addEventListener('mouseleave', handleEnd);
+
+            // Touch Events (for mobile slicing)
+            canvas.addEventListener('touchstart', (e) => {
+                // Start tracking slice path on touch start
+                handleMove(e);
+            });
+            canvas.addEventListener('touchmove', (e) => {
+                e.preventDefault(); // Prevent scrolling on touch devices
+                handleMove(e);
+            });
+            canvas.addEventListener('touchend', handleEnd);
+            canvas.addEventListener('touchcancel', handleEnd);
+
+            // Initial display of the start message
+            messageBox.classList.remove('hidden');
+        });
+    </script>
+</body>
+</html>
